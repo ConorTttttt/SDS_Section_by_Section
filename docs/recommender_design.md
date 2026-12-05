@@ -1,57 +1,112 @@
-# SDS phrase recommender: design (for review, not yet built)
+# SDS authoring and compliance system: design (for review, not yet built)
 
-Status: updated 28 Nov 2026 with the user's answers (section 12). No recommender code has been written. Stage 1 starts
-after the user has seen the calculator verification (`docs/calculator_verification.md`) and the branch review, because a
-calculator fix (ConorTttttt/Classification#46) changes stage 1's input.
+Status: version 2, 5 Dec 2026. It records the user's decisions of 5 Dec 2026 and replaces version 1 (27–28 Nov). No
+recommender code has been written. The Stage 1 implementation plan is in `docs/stage1_plan.md`. The repository,
+pull-request and licensing review of 5 Dec 2026 is in `docs/repository_review_2026-12-05.md`. Stage 1 starts only after
+the user approves the plan.
 
-Every output of the recommender is labelled **"DRAFT – for review by a competent person"**.
+Every output carries the banner **"DRAFT – for review by a competent person"**. No finding is never a pass.
 
-## 1. Goal and scope
+## 1. Goal, modes and scope
 
-The recommender is the reverse of the checker. From a formulation it drafts SDS content for Section 2 (label elements),
-4, 5, 6, 7 and 10, and later 8. Every recommended phrase carries its source: a rule ID, a legal text with version, or a
-reference record with its snapshot date. Nothing comes from memory.
+The goal is an evidence-based SDS authoring and compliance system across three repositories. The same regulatory and
+scientific rules are used both to review existing SDSs and to recommend information for new ones.
 
-| Stage | Input | Drafts | Built from |
-|---|---|---|---|
-| 1 | Classification, P-statements, signal word (from the user's engine), physical form, jurisdiction (EU, GB), audience | 2.2 label elements; 4.1-4.3, 5.1-5.3, 6.1-6.4, 7.1-7.3, 10.1-10.6 | Inverted checklist rules (A and B rows), bundled CLP Annex III/IV tables, own phrase library |
-| 2 | Stage 1 + ingredient identities and concentrations | 10.5 incompatibilities, 10.6 decomposition products, 7.2 segregation, 5.2 combustion products | Local reference database (ICSC/CAMEO/NIOSH/PubChem snapshots) through the existing gating config, element rule |
-| 3 | Stage 2 + OEL lists | Section 8 (OELs with list, edition, date; PPE matched to hazards) | Section 8 checks (once coded), bundled OEL lists, HSG53 filter table |
+| Mode | Input | Output |
+|---|---|---|
+| Review | an existing SDS (PDF/DOCX/text) | missing, incorrect or inconsistent information, with references and suggested corrective actions (today's checker) |
+| Authoring | classification export, product data, physical properties, evidence | recommended information per SDS subsection, draft wording where supported, unresolved information requirements |
+| Improvement | an existing SDS plus classification export and evidence | suggested revisions: review findings joined to authoring recommendations for the same rules |
 
-Out of scope: classifying the mixture (the user's engine does that), Sections 1, 3, 9, 11-16, translations,
-and any claim that a draft is compliant. **US drafts are out of scope** until there is a US classification source
-(user decision, 28 Nov 2026); the checker keeps its US rules.
+The stages build on each other:
 
-## 2. Architecture
+| Stage | Content | Status |
+|---|---|---|
+| 1 | Classification-driven recommendations for Sections 4, 5, 6, 7 and 10; EU and GB; substances and mixtures | planned (`docs/stage1_plan.md`) |
+| 2 | Ingredient-driven evidence (reference data via `refgate`, decomposition and combustion products, incompatibilities); Section 2.2 label elements display | designed, later |
+| 3 | Section 8 (OELs, PPE) | designed, later; Section 8 checks coded first |
+
+Out of scope for now:
+- classifying the product (the Classification repository does that);
+- US SDS authoring (the checker keeps its US rules and uses OSHA Appendix C wording where it can be verified);
+- full automated SDS generation;
+- translations;
+- any claim that a draft is compliant.
+
+## 2. Responsibilities and architecture
+
+### 2.1 Repository responsibilities (user decision, 5 Dec 2026)
+
+| Repository | Owns | Does not own |
+|---|---|---|
+| **Classification** | mixture classification; hazard class/category; H/EUH; signal word; pictograms; P-statement candidates and selection decisions (Art. 26–28); calculation evidence; regulatory version identification; the classification export schema | SDS section content |
+| **SDS_Section_by_Section** | importing and validating the classification export; SDS information requirements per jurisdiction; section rules (review and authoring); evidence retrieval and evaluation; missing-information detection; structured recommendations; review of existing SDSs; cross-section consistency | classification logic; phrase wording |
+| **SDS-Phrases** | original or licensed phrases: identifiers, approved wording, applicability conditions, jurisdiction and language variants, versioning; mapping a recommendation to wording | requirements or classification logic |
+
+**One copy of each piece of regulatory logic.**
+- The Annex IV Part 1 table is extracted once (`tools/legal_tables.py`) into `data/legal/`. Classification#46 embeds the
+  same files, so the two are not independent copies. A drift test is proposed in the Stage 1 plan.
+- SDS_Section_by_Section never recalculates a classification or re-runs Article 28. It reads the decisions from the
+  export.
+
+**Conflict with the current state of SDS-Phrases (needs a decision).** SDS-Phrases' unmerged branch
+`integration/offline-eu-gemini` already contains:
+- a 247-entry REACH Annex II requirement registry (`regulatory/canonical/requirements.json`, all "candidate pending
+  independent legal and extraction review", "manual_review_only");
+- a CLP source-record file;
+- SDS assessment (a REF-11 worksheet);
+- evidence-led authoring with phrase approval;
+- a Section 9 module.
+
+That registry is requirement logic, which belongs to SDS_Section_by_Section under the split above. Its main-branch engine
+is also built around the eSDScom catalogue, which the user has no licence for. See section 12, challenge C1, and the
+open question in the plan.
+
+### 2.2 Architecture
 
 ```
-formulation.json ──► engine adapter ──► classification.json ──┐
- (or calculator export                (user's CLP engine;       │
-  .clpmix.json)                        run, not re-implemented) ▼
-                                                     recommender core
- data/legal/*.json  (Annex III/IV, Annex II,  ──►   ├─ stage 1: inverted checklist rules
-  App C/D, EH40 …, each with version/date)           ├─ stage 2: reference data via refgate
- data/reference.sqlite (local snapshots, dated) ──►  └─ stage 3: Section 8
- phrases/*.json (own phrase library)            ──►        │
- checklist/checklist.csv (offline checklist)    ──►        ▼
-                                                   draft SDS model (same shape as sds.json)
-                                                           │
-                                                           ▼
-                                                   existing checker (check_s10/s4/s567, later s8)
-                                                           │
-                                                           ▼
-                                          report.md / report.html  (+ optional SDS skeleton)
+Classification (JS)                      SDS_Section_by_Section (Python, stdlib)                 SDS-Phrases
+──────────────────                       ───────────────────────────────────────                 ───────────
+calculator ─► Export for SDS ─► sds-classification JSON ─► interface/validate ──┐
+                                                                                │
+product file (sds-product JSON: identity, properties + evidence, uses, facts) ─┤
+                                                                                ▼
+data/legal (Annex II, III, IV, VI; GB) ─► rules (one table per section) ─► applicability ─► recommendations ─► phrase map ◄─ phrase library
+data/sources.json (registry, status)  ─►        ▲          │                     │                              (ids, wording,
+local/reference (restricted, local only)        │          ▼                     ▼                               conditions)
+                                     review: text matching (existing checkers)   reports (JSON, HTML)
+                                                │                                ▲
+                                                └──── closed loop: checker on the draft ──┘
 ```
 
-- The draft is built in the same in-memory structure the checker already reads (`sections`, `subsections`,
-  `codes_by_section`). The closed loop (section 9) needs no PDF round trip.
-- Reused modules, no duplicated logic: `textinterp.py` (wording), `refgate.py` + `config/reference_gating.json`
-  (stage 2), `coverage.py` (Not-run lists), the engines' trigger sets (classification → rule), `dedupe.py`.
-- The P-statement triggers that today live inside the engines (e.g. `check_s4.P_ACTIONS`, the 5-7 B-rule conditions)
-  move into one shared, data-driven table built from the bundled Annex IV extract, used by both checker and recommender.
-  This is a refactor of the checker as well, verified by the existing regression (no expected result may change).
+- **The engine is independent of the interface.** A Python package exposes `review()`, `recommend()` and `improve()`,
+  each returning plain data (a report object, serialisable to JSON). The CLI and the HTML renderer are thin layers over
+  it, so a desktop or browser front end can be added later without touching the rules (user decision on Q12).
+- **Applicability is separated from text matching.** Each rule says when it applies and what information is required.
+  - Review mode adds a *validator*: today's text-matching logic in `check_s4/s567/s10`, using `textinterp.py`.
+  - Authoring mode adds a *recommender*: requirements and wording references.
+  - Both read the same applicability and requirement fields (section 6).
 
-## 3. Offline operation and data bundling
+### 2.3 Regulatory versions (verified 5 Dec 2026)
+
+Every rule and bundle carries the version it was extracted from and the dates it applies from and until. Current law,
+future law and non-binding guidance are kept apart.
+
+| Item | Status on 5 Dec 2026 | Evidence |
+|---|---|---|
+| EU CLP, consolidated 01.07.2026 | current | local copy of CELEX 02008R1272-20260701 |
+| EU CLP, consolidated 01.01.2027 | **future** (27 days): includes Regulation (EU) 2025/2439. Under it, Annex IV of Regulation 2024/2865 and certain points apply from 1 Jan 2027, and others from 1 Jan 2028. | Regulation (EU) 2025/2439, Art. 1 |
+| CLP Annex IV Part 1 | identical in both consolidations | `tools/legal_tables.py` comparison, 28 Nov 2026 |
+| Delegated Regulation (EU) 2025/1222 (Annex VI, Part 3 entries) | **future**: applies from 1 Feb 2027; in neither consolidation | its final article |
+| REACH Annex II (Reg. 2020/878) | current | as verified for the checker |
+| GB CLP / GB REACH Annex II | current text read from legislation.gov.uk (Nov 2026); GB MCL not yet retrieved | `docs/` and the plan |
+| ECHA guidance (SDS compilation, CLP criteria) | non-binding; not machine-readable here (bot protection) | cited as guidance only |
+
+The bundled tables in `data/legal/` were extracted from the 01.01.2027 consolidation. For the Annex IV table this makes
+no difference today. Before a rule cites any other table from it, the rule is checked against the 01.07.2026
+consolidation, and the difference is recorded as "applies from 1 Jan 2027".
+
+## 3. Offline operation, data and licences
 
 ### 3.1 Run time
 
@@ -67,6 +122,9 @@ data. Run-time requirements:
 `pandoc` (used today for synthetic `.docx` fixtures) and `beautifulsoup4` (used today by `lookup.py`) are only needed
 by maintenance scripts that run online; the run-time path replaces them (`.docx` read with `zipfile` + XML from the
 standard library).
+
+The core must run without an AI API, a cloud account or the internet when the reference data it needs is local. An
+explicit `--offline` flag makes any network attempt an error. Optional `refresh` commands update local data when online.
 
 ### 3.2 Data bundles
 
@@ -95,7 +153,16 @@ Every finding and every recommended phrase prints the date of the bundle it came
 local database. The Sheet stays the editing copy: the existing sync (now reading all columns) writes
 `checklist/checklist.csv`, which the tool reads offline.
 
-### 3.3 Licence findings
+Additional bundles proposed by this version:
+
+| Bundle (planned path) | Content | Source | Bundle in repo? |
+|---|---|---|---|
+| `data/legal/versions.json` | regulatory version registry: id, consolidation date, applies from/until, CELEX or URL, SHA-256 of the source text | EUR-Lex, legislation.gov.uk | yes |
+| `data/legal/clp_annex_vi_part3_eu_….json` | harmonised classifications (index no., CAS, codes, notes, SCLs, M-factors) | CLP Annex VI (EUR-Lex) | yes (EUR-Lex reuse); Stage 2 |
+| `data/sources.json` | source registry: id, licence class (3.5), version, retrieval date, status rules | — | yes |
+| `config/peroxide_formers.json` | structure classes and listed substances with page citations | Prudent Practices table (user to upload) | the list of facts and citations only; the table itself stays in `local/` (3.5) |
+
+### 3.3 Licence findings (sources' own statements)
 
 Read from the sources' own pages on 27 Nov 2026 where reachable. "Not verified" means the terms page could not be read
 from this environment; nothing below is from memory.
@@ -115,181 +182,245 @@ from this environment; nothing below is from memory.
 | ACGIH TLVs | licensed | n/a | stays manual (agreed) |
 | eSDScom phrase catalogue | no licence (user, 28 Nov 2026) | n/a | **not used**: own phrase library (section 7) |
 
-**Resolved 28 Nov 2026:** the ICSC and CAMEO snapshots moved from `regression/lookups/` to the git-ignored `local/`
-folder, and quoted sentences in docs and tests were paraphrased. Earlier commits still contain them, so the git history
-must be rewritten (or a fresh repository published from the cleaned tree) before this repository is made public again.
-The repository is now private.
+**Correction (5 Dec 2026).** Version 1 said this repository "is now private". On 5 Dec 2026 the GitHub API still
+reports SDS_Section_by_Section, Classification and SDS-Phrases as **public**. The ICSC/CAMEO snapshots are out of the
+working branch but **still in the `main` branch tree** until PR #2 is merged, and in history either way. See
+`docs/repository_review_2026-12-05.md`.
 
-### 3.4 Packaging and updates
+### 3.4 Packaging
 
-Proposal: **command-line tool plus a static HTML report**, no server and no desktop framework.
+Command-line tool plus HTML report, as agreed. Under the 2.2 split, the CLI is one client of the engine package:
 
 ```
-sds check   path/to/sds.pdf  --jurisdiction GB --type mixture      → report.html + report.md
-sds recommend formulation.json                                      → draft.html + draft.md (+ skeleton.docx later)
-sds refresh --cas-from formulation.json   (online only)             → updates data/reference.sqlite
+sds review    path/to/sds.pdf --jurisdiction GB --type mixture                   → report.json + report.html
+sds recommend --classification x.sds-classification.json --product x.sds-product.json --jurisdiction GB  → recommendations.json + .html
+sds improve   path/to/sds.pdf --classification … --product …                     → revisions.json + .html
+sds refresh   --cas-from x.sds-product.json        (online only; never in --offline)
 ```
 
-- Delivered as a versioned zip from GitHub Releases (code + legal bundles + poppler for Windows), or `git pull` for
-  the user's own clone. A release note lists the bundle versions and checklist revision.
-- Reference data stay in the user's local `data/reference.sqlite`, never overwritten by an update; `sds refresh`
-  updates them when online.
-- A desktop app or local web server adds installs and attack surface for no gain at this stage; the HTML report opens
-  in any browser offline. Revisit if non-technical colleagues need it.
+### 3.5 Licence classes
 
-## 4. Integration with the user's classification engine
+Every source in `data/sources.json` belongs to exactly one class. The class decides what may be stored where.
 
-Repository read: `ConorTttttt/Classification` (commit `be42ceb`), read-only, not modified.
+| Class | Meaning | Sources (finding) |
+|---|---|---|
+| **R – redistributable** | may be bundled in the repository, with attribution and change notes | EUR-Lex (Commission reuse policy, user-verified); legislation.gov.uk and HSE (OGL v3, page-verified; third-party images excluded); eCFR/OSHA (US federal law, user-verified); NIOSH Pocket Guide (CDC policy, with stated exceptions); PubChem NCBI identifiers and computed fields only (user decision); own wording |
+| **L – reference and local use** | cite and link; a cached copy may be kept on the user's computer in `local/`, never committed; quotations in committed files limited to the minimum and preferably paraphrased | ICSC (ILO/WHO "All rights reserved"); CAMEO Chemicals (local cache or NOAA's offline app); PubChem depositor data; ECHA CHEM and C&L Inventory, ECHA guidance (terms not readable here: treat as L until verified); GESTIS; supplier SDSs and TDSs (third-party copyright; evidence, not content); reachlex.eu; Prudent Practices (National Academies; facts and citations only) |
+| **C – licence required** | not used unless the user holds a licence that covers the use; never committed | eSDScom phrase catalogue (no licence, user 28 Nov); ACGIH TLVs/BEIs; EN/ISO standards; NFPA standards; Bretherick's; commercial SDS platforms |
+| **U – unverified** | terms not yet read; treated as L until classified | NITE Japan-GHS, NIST Chemistry WebBook (NIST Standard Reference Data may be covered by a statutory copyright exception, so public domain is not assumed), OECD QSAR Toolbox, IUCLID data, EPA datasets (US Government works, but per-dataset terms to be read) |
 
-### 4.1 What it provides (from its README and `verification/engine.js`)
+## 4. Classification interface
 
-- A single-file offline browser calculator (`clp_mixture_calculator.html`) and the same engine as a Node module
-  (`verification/engine.js`, Node 18+), exporting `classify`, `selectArticle26`, `selectArticle27`, `selectArticle28`,
-  `report`, `blankIngredient`, `normalise` and more.
-- EU CLP Annex I mixture rules (consolidated 1 Jul 2026) with a calculation trail; Article 26 pictograms, Article 27
-  H/EUH precedence, Article 28 P-statements.
-- Explicit limits it documents: physical hazards other than flammable liquids are not calculated (manual entries);
-  Article 28 uses "a LIMITED initial catalogue of 21 verified Annex IV P-statement codes" and shows "at most six ranked
-  candidates"; bridging principles and tested-mixture data are not modelled.
-- Verified 28 Nov 2026 (`docs/calculator_verification.md`): no ineligible statements, but required statements missing
-  for 57 of the 62 calculated class/category rows. Proposed fix: ConorTttttt/Classification#46 (full Annex IV Part 1
-  table keyed by hazard class and category; not merged). Signal word and Article 26 precedence: no findings.
-- Input: the calculator's saved file `{ "app": "clp-mixture-calculator", "version": 1, "mixture": {...} }`, with
-  ingredients `{name, cas, pct, hcodes, hcodeDetails, acute{…}, skinCorr, eye, …, scl{}}`.
-- A separate Python prototype in the same repository (`labelling-packaging-assistant/`) takes an already-approved
-  classification and applies its own 27-entry provisional Annex IV policy (`eu/label_v2/annex_iv_policy.json`).
+### 4.1 What the calculator provides (Classification `be42ceb`, with #46 and #47)
 
-### 4.2 Interface: exchange a file, not a library call
+- EU CLP Annex I mixture rules (consolidated 01.07.2026) with a calculation trail, and Articles 26, 27 and 28.
+- Physical hazards other than flammable liquids are manual entries. Bridging principles and tested-mixture data are not
+  modelled (the calculator's own README).
+- **#46** (draft, CI green) replaces the 21-code P catalogue with the full Annex IV Part 1 table keyed by hazard class and
+  category, with conditions.
+- **#47** (draft, CI green) adds "Export for SDS" (`sds-classification/1`).
+- #46 and #47 merge cleanly with each other, with `main` (unchanged since 16 Nov) and with the newer #48/#49 (Mexico and
+  Korea GHS engines, separate files).
 
-The engine is JavaScript and the checker is Python, so a direct library call is not possible without embedding Node.
-Proposal: **a versioned JSON file (`classification.json`) is the contract**, produced in one of two ways:
+### 4.2 The interface is a formal, versioned contract
 
-1. *Preferred (approved in principle):* an "Export for SDS" button in the calculator, proposed as
-   ConorTttttt/Classification#47 (not merged). It writes `<mixture>.sds-classification.json` from `classify()`,
-   including every `selectArticle28()` candidate with its decision. Fully offline, no Node needed.
-2. *Fallback:* `tools/engine_bridge.js` (in this repository) runs `classify()` on a `.clpmix.json` under Node 18+ with
-   the engine file from a pinned commit of the user's repository.
+`sds-classification` is owned by Classification and versioned there. The JSON Schema file lives in Classification and a
+pinned copy lives in SDS_Section_by_Section. The SDS side validates every file before use:
 
-`classification.json` (adapter format, version 1):
+- **Unknown `schema` value:** error "unsupported classification schema X (supported: …)"; nothing is evaluated.
+- **Unknown `decision` value, unknown `conditionKind`, unknown `basis`:** error, naming the field and the value.
+  Not ignored.
+- **Unknown or missing regulatory version:** error, or "not checked" for the rules that depend on it. Never assumed
+  current.
+- **Missing optional field:** the rules that need it report "not checked: classification export lacks X".
+
+**Field-by-field review of #47 against the required interface (5 Dec 2026):**
+
+| Required | In #47 (`sds-classification/1`) | Gap → proposed change in Classification (schema 1.1, before #47 is merged) |
+|---|---|---|
+| Schema version | `schema` | — |
+| Engine version | `engine.name/module/repo`; `commit: null` in the browser | **gap**: a build-time `ENGINE_VERSION` (tag or commit) stamped into `engine.js` and the page, with a test |
+| Regulatory version | free text `engine.basis` | **gap**: structured `regulatory_versions` — Annex I mixture rules consolidation; Annex IV table CELEX and consolidation (#46); Annex VI if used |
+| Jurisdiction | `"EU"` constant | adequate (EU-only engine). GB is handled on the SDS side (4.5) |
+| Product identification | `mixture.name` | **gap**: product code/UFI/supplier fields (optional) |
+| Substance or mixture | — | **gap**: `sds_type` |
+| Ingredient identities and concentrations | `name, cas, pct` | partial: add EC/index number and range (min/max) where entered |
+| Ingredient classifications | `h` only | **gap**: per-ingredient categories, SCLs, M-factors, ATEs and `valueSource` (already stored in the calculator) |
+| Finished-product classification | `classification[]` with `class, category, qualifier, label, h, signal_word, pictograms, basis` | — |
+| H, EUH, signal word, pictograms | `label.*` | — |
+| Selected P and all candidates with decisions and reasons | `p_statements_selected`, `p_statements_candidates[].decision/reason/basis/triggeredBy` | — |
+| Assignment conditions | `condition`, `conditionKind` (with #46 only) | add `catalogue: "annex-iv-full" \| "partial-21"` so a consumer can tell "not eligible" from "not in a partial catalogue" |
+| Outstanding uncertainties | `warnings, notes, incomplete, nodata, p_review`, trail status | partial: add a structured `uncertainties[]` (code, hazard, text) for "not modelled" items (bridging principles, untested physical hazards, provisional M-factors) |
+| Manual entries and evidence | `manual_classifications[{label, h}]` | **gap (Q4)**: `evidence_type` (measured / calculated / supplier-provided / manually assigned), method or test standard, report reference, date, assessor; the calculator UI needs these fields |
+| Physical and chemical properties | state, flash point, IBP, viscosity at 40 °C, pH | adequate for what the calculator uses. Other properties belong in the product file (section 5); duplicating Section 9 data in the calculator is avoided |
+
+**Candidate decision vocabulary as implemented (#46):**
+
+| Decision | Meaning | Recommender treatment |
+|---|---|---|
+| `proposed` | on the draft label | label set; an SDS input like any eligible statement |
+| `not selected` | eligible, outside the six | SDS input (Q5); listed as "eligible, not on label" |
+| `redundant` | Annex IV "omit where…" or Article 28(1) | SDS input only if the requirement is not already covered by the stronger statement |
+| `excluded` | manually excluded with a reason | carried with the user's reason; not used unless a rule independently requires the information |
+| `condition pending` | Annex IV condition not confirmed | conditional recommendation; condition text shown; resolved by product evidence |
+| `class to confirm` | H-code fits several classes | "class to confirm" item; the statement is not used until the class is known |
+
+"Not eligible" is not a decision: ineligible statements are never in the candidate list. On `main` (before #46) the list
+is a partial 21-code catalogue. The adapter therefore refuses to treat a missing statement as "not eligible" unless
+`catalogue == "annex-iv-full"`. Otherwise every Annex IV statement for the class is reported as "not checked:
+partial catalogue".
+
+### 4.3 Label selection versus SDS recommendations (Q5, user decision)
+
+- The label set (Section 2.2) is the engine's `proposed` decisions. The SDS recommender never changes it.
+- Sections 4–7 and 10 consider **every** candidate, including those not selected or omitted as redundant. Being
+  eligible is not enough to include a statement. Each recommendation is assessed on:
+  1. hazard class and category;
+  2. the Annex IV assignment condition;
+  3. product characteristics (physical state, form, volatility, packaging);
+  4. intended use and audience;
+  5. jurisdiction;
+  6. the REACH Annex II subsection requirement the information serves;
+  7. product-specific evidence.
+- Recommendations are driven by **Annex II information requirements for the classified hazards**. P-statements are one
+  input to them, not the definition. Many required items have no P-statement, for example unsuitable extinguishing
+  media (5.1) and hazardous decomposition products (10.6). Conversely, some P-statements, such as P101–P103, have no SDS
+  section consequence.
+
+### 4.4 Physical hazards (Q4, user decision)
+
+Manual physical-hazard classifications are entered in the calculator with Annex VI codes and carry evidence:
+
+| Field | Values |
+|---|---|
+| `evidence_type` | measured \| calculated \| supplier-provided \| manually assigned |
+| method | e.g. the UN Manual of Tests and Criteria test, or the Annex I provision used for a calculated result |
+| reference | test report or supplier document reference |
+| date | — |
+| assessor | — |
+
+- Physical hazards are **never inferred from ingredient classifications**. Where a hazard needs product-specific test
+  data and none is recorded, the export carries an uncertainty and the recommender reports "missing product test data".
+- "Calculated" is allowed only where Annex I Part 2 provides for a non-test route. The provision is cited.
+  Clause-by-clause verification is a pending item.
+
+### 4.5 Jurisdictions
+
+- **EU:** the export is used as it stands.
+- **GB:** the EU classification is used with a mandatory warning. EU-only hazard classes (EUH380–EUH451; absent from
+  GB CLP Annex III as read on 27 Nov 2026) are flagged and kept off GB recommendations.
+  - The per-ingredient GB MCL comparison is classification logic. **Challenge C4:** it belongs in Classification (a future
+    GB mode), not in the SDS repository.
+  - In Stage 1 the SDS side only reports "GB MCL comparison: not checked".
+- **US:** checker only, with OSHA Appendix C wording where verified. No US recommendations.
+
+## 5. Product file (`sds-product/1`)
+
+Product data that the classification export does not hold. Every property carries its evidence; a missing value is
+`null` with a reason, never a default.
 
 ```json
 {
-  "schema": "sds-classification/1",
-  "generated": "2026-11-28T10:00:00Z",
-  "status": "DRAFT: calculator output for review by a competent person; not a final classification or label",
-  "engine": {"name": "clp-mixture-calculator", "repo": "ConorTttttt/Classification", "commit": null, "module": "verification/engine.js"},
-  "jurisdiction": "EU",
-  "mixture": {"name": "…", "physical_state": "liquid", "flash_point_c": 23, "initial_boiling_point_c": null, "ph": null,
-              "audience": "professional", "intended_use": "…"},
-  "ingredients": [{"name": "…", "cas": "…", "pct": 60, "h": ["H225", "H319"]}],
-  "classification": [
-    {"class": "Flam. Liq.", "category": "2", "qualifier": null, "label": "Flam. Liq. 2", "h": ["H225"],
-     "signal_word": "Danger", "pictograms": ["GHS02"], "basis": "calculated|manual", "hazard_id": "flam"}
-  ],
-  "trail": [{"hazard_id": "flam", "hazard": "…", "status": "classified", "ref": "…", "steps": ["…"]}],
-  "label": {
-    "signal_word": "Danger",
-    "pictograms": ["GHS02", "GHS07"], "pictograms_omitted": [],
-    "hazard_statements": ["H225", "H319"],
-    "euh_statements": [],
-    "omitted_hazard_statements": [{"code": "H318", "overridden_by": "H314", "basis": "CLP Annex III Part 1(b)"}],
-    "p_statements_selected": ["P210", "P280", "P305+P351+P338"],
-    "p_statements_candidates": [{"code": "P233", "text": "…", "decision": "condition pending", "legalStatus": "candidate",
-                                 "conditionKind": "conditional", "condition": "— if the liquid is volatile …",
-                                 "basis": "Annex IV Part 1, Table 6.2", "triggeredBy": ["Flam. Liq. 2 (flammable_liquids 2)"]}],
-    "p_review": [{"severity": "review", "code": "P233", "reason": "…"}]
+  "schema": "sds-product/1",
+  "product": {"name": "Example Degreaser", "sds_type": "mixture", "jurisdictions": ["GB"],
+              "audience": ["professional"], "identified_uses": ["Industrial degreasing"], "packaging": ["20 L steel drum"]},
+  "classification_file": "example.sds-classification.json",
+  "properties": {
+    "physical_state": {"value": "liquid", "evidence": {"type": "measured", "ref": "QC-2026-114", "date": "2026-10-02"}},
+    "flash_point_c":  {"value": 45, "evidence": {"type": "measured", "method": "EN ISO 2719", "ref": "LAB-77"}},
+    "vapour_pressure_kpa_20c": {"value": null, "reason": "not measured"},
+    "ph": {"value": 7.5, "evidence": {"type": "supplier-provided", "ref": "TDS rev 3"}}
   },
-  "sds_notes": [], "notes": [], "warnings": ["…engine warnings verbatim…"], "incomplete": [], "nodata": [],
-  "manual_classifications": []
-}
-```
-
-Candidate `decision` values (with #46): `proposed`, `not selected`, `redundant`, `excluded`, `condition pending`,
-`class to confirm`. The adapter treats only `proposed` as the label set; `condition pending` and `class to confirm`
-become "needs data" items, never silent inclusions. `conditionKind` is absent on main (before #46).
-
-The adapter (`tools/adapters/clp_calculator.py`) reads this file, validates it, and maps it to the recommender's
-internal input. It never recalculates a classification.
-
-### 4.3 How the two P-statement sets are used
-
-- **Section 2.2 (label elements):** the engine's selected P-statements are shown as the proposed label set, with
-  wording from the bundled Annex IV table. Where the bundled Annex IV conditions call for a statement the engine did not
-  select (beyond its six), the report lists it as "Annex IV candidate not on the proposed label" for the competent
-  person; the recommender does not override the engine's selection.
-- **Sections 4-7 and 10:** the content must cover every relevant P-statement and classification consequence, not only
-  the six on the label (Annex II requires consistency with the classification). These sections are driven by the full
-  classification and the bundled Annex IV conditions table.
-
-### 4.4 One-off audit (step 1 done 28 Nov 2026: `docs/calculator_verification.md`; fixes proposed in #46, not merged)
-
-1. **P-selection given the same classification.** For each of the 27 cases (4 supplier, 15 synthetic, 8 blind), feed
-   the SDS's own Section 2 classification to `selectArticle28()` (and to the Python assistant's policy), and compare
-   with the P-statements that our verified Annex IV conditions table assigns. Report every code that one side assigns
-   and the other does not, with the Annex IV row.
-2. **Classification from Section 3 (informational).** Build a `.clpmix.json` from each SDS's Section 3 (names, CAS, %,
-   ingredient H-codes) and compare the engine's classification with the SDS's Section 2. Differences are expected
-   (missing SCLs, M-factors, test data) and are reported, not scored.
-
-### 4.5 What the engine needs to run offline
-
-The browser calculator already runs offline ("Works offline, no AI or installation required"); its optional Gemini
-features are online-only and are not used. Node 18+ is needed only for the fallback bridge. Pictogram files
-(`pictograms/`) are needed for rendering only. The engine covers EU CLP only (4.6).
-
-### 4.6 Jurisdictions (user decisions, 28 Nov 2026)
-
-- **EU:** engine classification used as exported.
-- **GB:** the EU classification may be used, with these checks, each reported in the draft:
-  1. A warning on every GB draft: "Classification calculated under EU CLP; confirm against GB CLP and the GB MCL."
-  2. **Per-ingredient GB MCL check:** each CAS in `ingredients` is looked up in the bundled GB mandatory classification
-     and labelling list (`data/legal/gb_mcl.json`, HSE, OGL). Where the GB MCL entry differs from the ingredient's EU
-     hazard codes, or the ingredient has no GB MCL entry but an EU harmonised entry, the item is flagged.
-  3. **EU-only hazard classes:** any ED HH/ED ENV, PBT/vPvB or PMT/vPvM outcome (EUH380-EUH451) is flagged and kept off
-     the GB draft. The GB CLP Annex III text read from legislation.gov.uk (27 Nov 2026) contains none of those codes.
-  4. **EU-only harmonised entries:** EU Annex VI entries with no GB MCL counterpart are flagged (from check 2).
-  The GB MCL file is not yet retrieved; until it is, checks 2 and 4 report "not run".
-- **US:** out of scope for the recommender until there is a US classification source. The checker keeps its US rules.
-
-## 5. Formulation input format
-
-One JSON file per product. Composition reuses the calculator's ingredient fields, so one file can feed both tools.
-
-```json
-{
-  "schema": "sds-formulation/1",
-  "product": {
-    "name": "Example Degreaser", "jurisdiction": "GB", "sds_type": "mixture",
-    "audience": ["professional", "consumer"],
-    "physical_state": "liquid", "form": "aerosol|liquid|paste|powder|granules|gas",
-    "flash_point_c": 45, "initial_boiling_point_c": 120, "ph": 7.5,
-    "identified_uses": ["Industrial degreasing (PROC 7, 10)"],
-    "transport": {"un_number": "1993", "class": "3"}
-  },
-  "classification_file": "example.classification.json",
-  "ingredients": [
-    {"name": "hydrocarbons, C9-C11", "cas": null, "ec": "919-857-5", "pct_min": 30, "pct_max": 50,
-     "role": "solvent", "hcodes": "H226 H304 H336 EUH066"},
-    {"name": "4-methoxyphenol", "cas": "150-76-5", "pct_max": 0.01, "role": "stabiliser"}
-  ],
   "facts": {
-    "stabiliser": {"name": "4-methoxyphenol", "ppm": 50, "needs_oxygen": true},
-    "control_temperature_c": null, "sadt_c": null, "antidote": null,
-    "decomposition_onset_c": null, "test_methods": {}
-  }
+    "stabiliser": {"value": null, "reason": "not known"},
+    "control_temperature_c": {"value": null, "reason": "not applicable"},
+    "antidote": {"value": null, "reason": "none established"}
+  },
+  "evidence": [{"id": "LAB-77", "type": "experimental", "title": "Flash point test", "date": "2026-10-02", "location": "local/evidence/LAB-77.pdf"}]
 }
 ```
 
-`facts` carries what a classification cannot say (rules that need them are listed in 6.3). Missing facts produce a
-placeholder and a "needs data" flag, never a guessed value.
+Evidence documents stay in `local/`; the product file holds references. Supplier SDSs are evidence of class
+"supplier-provided"; their wording is never copied into recommendations.
 
-## 6. How the checklist rules invert
+## 6. Rules (one model for review and authoring)
 
-Principle: each B row (classification-driven) becomes a "must include" item with the official wording or a library
-phrase; each A row (structure/content) becomes a skeleton slot; C rows are satisfied by construction (one source feeds
-all sections) and re-verified by the closed loop; D rows belong to stage 2 (reference data) or stage 3 (Section 8).
+### 6.1 Rule record
 
-### 6.1 Rows that invert directly (stage 1)
+Rules are data (`rules/<section>.json`), with code only for validators. Each rule has the following fields:
+
+| Field | Content |
+|---|---|
+| `id` | the existing checklist ID where one exists (e.g. `7-B3`), so the Sheet, coverage and regression stay aligned |
+| `section`, `subsection` | SDS location |
+| `jurisdictions`, `regulatory_versions` | e.g. `["EU","GB"]`; version ids from `data/legal/versions.json`, with applies-from/until |
+| `sds_types` | substance, mixture |
+| `triggers` | hazard class/category keys (`flammable_liquids|1`), H/EUH codes as fallback, candidate decisions (e.g. P411 not `class to confirm`), properties and facts |
+| `conditions` | additional applicability (physical form, audience, use, property thresholds with their source) |
+| `requires` | information that must be present: concept keys shared with `textinterp.SYNONYMS` (e.g. `store:temp`) |
+| `recommends` | recommended (not mandatory) information, with its basis |
+| `evidence_required` | product facts or evidence needed before the information can be stated (e.g. `facts.control_temperature_c`) |
+| `validator` | review mode: name of the text-matching function (existing checker logic) |
+| `phrase_refs` | SDS-Phrases ids (empty until the library exists); official H/P wording from `data/legal` |
+| `source` | legal text and clause, with version; or guidance (marked non-binding) |
+| `basis`, `severity` | 6.2; fail/warning/info semantics as today |
+| `limitations` | known gaps, e.g. "H-code fallback cannot tell organic peroxide from self-reactive" |
+
+The existing checklist rows map onto this record:
+- **B rows** (classification-driven) → `triggers` and `requires`.
+- **A rows** (structure and content) → `requires` with `triggers: always`.
+- **C rows** (consistency) → cross-section validators.
+- **D rows** (reference data) → Stage 2.
+
+The 6.4–6.6 tables (carried over from version 1) list each row's stage.
+
+### 6.2 Recommendation categories: two separate axes (challenge C2)
+
+The nine categories in the 5 Dec instruction mix two questions: *why* the information is needed, and *what supports
+it*. One recommendation can be a mandatory requirement and also conditional on evidence. Each recommendation therefore
+carries:
+
+| Axis | Values |
+|---|---|
+| `basis` (why) | `mandatory` (binding legal requirement) \| `classification-derived` (follows from the classification via Annex II/IV) \| `good-practice` (recognised non-binding guidance) |
+| `evidence` (what supports it; list) | `regulatory-text` \| `scientific` \| `supplier` \| `experimental` \| `calculated-or-predicted` \| `none` |
+| `applicability` | `confirmed` \| `conditional` (an Annex IV or product condition is open) \| `potential-ingredient-concern` (7.3) |
+| `verification_status` | `verified` \| `requires-manual-review` \| `unverified` |
+
+These axes reproduce all nine requested categories:
+
+| Requested category | Encoding |
+|---|---|
+| mandatory | `basis=mandatory` |
+| classification-derived | `basis=classification-derived` |
+| scientific evidence | `evidence ∋ scientific` |
+| good practice | `basis=good-practice` |
+| supplier information | `evidence ∋ supplier` |
+| experimental evidence | `evidence ∋ experimental` |
+| calculated or predicted | `evidence ∋ calculated-or-predicted` |
+| conditional | `applicability=conditional` |
+| unverified | `verification_status=unverified` |
+
+There are no confidence scores.
+
+### 6.3 Recommendation record and statuses
+
+Each recommendation has the following fields:
+- `rule_id`, `subsection`;
+- `information` (what must be conveyed), `reason` (trigger trace), `evidence[]`, `sources[]` (id, URL or reference,
+  version, retrieval date);
+- `jurisdiction`, `applies_to` (finished product / ingredient X);
+- `open_conditions[]`, `verification_status`;
+- `wording` (official H/P wording, or a phrase id, or `null` with "information requirement only").
+
+Every evaluated rule ends in one status: **passed** (review mode only, with what was matched), **failed**, **warning**,
+**not applicable** (with the reason), **not checked** (with the reason, e.g. missing export field, source unavailable,
+Stage 2), or **condition pending**. The report lists rules by status. The counts must add up to the rule count, so no
+rule disappears silently.
+
+### 6.4–6.6 Checklist rows by stage (from version 1)
+
+#### 6.4 Rows that invert directly (stage 1)
 
 | Section | Rows | Generated item | Source cited in the output |
 |---|---|---|---|
@@ -305,14 +436,14 @@ all sections) and re-verified by the closed loop; D rows belong to stage 2 (refe
 | 10.1-10.4 | 10-A7, 10-A9, 10-B1-B17 | reactivity/stability statements consistent with the classification (never "no hazardous reactions" for a reactivity class); heat/ignition/static; aerosol/gas burst and 50 °C; unstable gas; explosive (shock, friction, static); self-reactive/organic peroxide temperature; pyrophoric air; self-heating; water-reactive (water in 10.5, moisture in 10.4, gas named); oxidiser vs combustibles; H290 metals; EUH019/044/031/032/206/018/209/207 | H/EUH wording; Annex IV conditions; Annex II 10.x |
 | all | 4-A1-A5, 5-A1-A3, 6-A1-A4, 7-A1-A3, 10-A1-A6 | headings, numbered subsections (EU/GB) or App D elements (US), "no data" statements with a reason slot | Annex II Part B; App D |
 
-### 6.2 Rows that belong to later stages
+#### 6.5 Rows that belong to later stages
 
 | Rows | Why | Stage |
 |---|---|---|
 | 10-A8, 10-A13, 10-C4, 10-C5, 10-D1, 10-D4-D6, 5-C1, 5-C2, 6-C1, 7-C1, 4-D1-D3, 5-D1, 6-D1, 7-D1 | need ingredient identities, concentrations and reference data | 2 |
 | Section 8 rows (draft) | need OEL lists and the Section 8 checks | 3 |
 
-### 6.3 Rows that cannot be inverted (the draft carries a placeholder and a "needs data" flag)
+#### 6.6 Rows that cannot be inverted (the draft carries a placeholder and a "needs data" flag)
 
 | Rows | Missing fact | Handling |
 |---|---|---|
@@ -329,97 +460,167 @@ all sections) and re-verified by the closed loop; D rows belong to stage 2 (refe
 | 10-J1, 2-L1, 2-L2, X-R1 | checks on an existing document (jurisdiction, label text, duplicates) | not generators; run in the closed loop |
 | info / good-practice rows (e.g. 4-C3, 7-C4, 7-B12) | not legal duties | offered as optional phrases, marked "good practice" |
 
-## 7. Phrase library
+## 7. Mixture safeguards
 
-Own wording only: no eSDScom licence (user, 28 Nov 2026), so the SDS-Phrases catalogue is not used.
-Location: `phrases/` in this repository, one JSON file per section, plus `phrases/README.md` with the governance rules.
-Official H/P wording is **not** in the phrase library: it is read from the bundled Annex III/IV/App C tables, so it
-cannot drift.
+- **No automatic transfer of substance-level information to the mixture.** An ingredient's hazard or reference record
+  becomes a mixture recommendation only through the mixture classification (from the export), or through a mixture
+  property or test.
+- **Four levels**, each labelled in the output:
+  1. confirmed mixture-level information (classification, measured property);
+  2. supported by the mixture classification;
+  3. ingredient-derived potential concern, needing mixture-specific evidence (`applicability=potential-ingredient-concern`);
+  4. not applicable to the finished product (with the reason, e.g. "ingredient hazard below the classification limit;
+     mixture not classified for it").
+- **The factors considered are recorded per recommendation:** concentration (from the export), mixture classification,
+  physical state, pH, flash point, viscosity, solubility, interactions, stability, product tests, intended use, exposure
+  potential, supplier information. A factor that is unknown is reported as unknown.
+- **Never invented:** product properties, test results, storage or control temperatures, glove breakthrough times,
+  extinguishing media, antidotes, exposure limits. Without evidence the output is an information requirement.
+- The existing concentration bands in `config/reference_gating.json` (> 10 %, 1–10 %, < 1 %) are **screening heuristics
+  for prioritising reference data in review mode**, agreed by the user. They are not scientific thresholds, and the
+  output says so where they are applied (challenge C3).
 
-```json
-{
-  "id": "S7.1-HYG-001",
-  "section": "7.1",
-  "text": {"EU": "Do not eat, drink or smoke in work areas. Wash hands after use. Remove contaminated clothing and protective equipment before entering eating areas.",
-           "GB": "= EU"},
-  "triggers": {"always": true},
-  "satisfies": ["7-A5"],
-  "source": {"type": "own wording", "basis": "REACH Annex II 7.1.2 (examples)", "legal_ref": "data/legal/reach_annex_ii_eu.json#7.1.2"},
-  "placeholders": [],
-  "status": "draft|approved",
-  "approved_by": null, "approved_on": null,
-  "notes": ""
-}
-```
+### 7.1 Peroxide-forming substances (Q11, user decision: pending)
 
-- `triggers` uses the same vocabulary as the checker (H/EUH/P codes, physical form, jurisdiction, audience, facts).
-- `satisfies` lists the checklist rows the phrase is meant to meet; the closed loop proves it.
-- A unit test fails if a phrase has no `source`, cites a row that does not exist in `checklist/checklist.csv`, or
-  contains an H/P code whose official wording is not taken from the legal bundle.
-- New phrases enter as `draft`; only phrases the user approves are used without a "draft phrase" marker.
+No fixed concentration threshold is adopted. When the evidence is reviewed, the assessment will record:
+- structure class;
+- concentration and mixture composition;
+- potential for accumulation, including evaporation and concentration during use or storage;
+- stabilisers and inhibitors, and whether they need oxygen;
+- storage conditions (time, light, air, temperature);
+- product-specific test evidence.
 
-## 8. Output format
+Until the Prudent Practices table (to be uploaded) and other evidence have been reviewed:
+- the strong-former list stays empty;
+- any peroxide finding is a **conditional recommendation requiring competent-person verification**, never definitive
+  safety wording.
 
-1. **Report** (`draft.md` and `draft.html`): header (product, jurisdiction, engine commit, bundle versions and dates,
-   checklist revision), the "DRAFT – for review by a competent person" banner, then per subsection:
-   - the drafted text;
-   - for every sentence: its source (rule ID, legal table and version, phrase ID and status, or reference record and
-     snapshot date);
-   - "needs data" items and placeholders;
-   - Annex IV candidates the engine did not put on the label (2.2);
-   - the checker's findings on the draft (closed loop) and its Not-run list.
-2. **Optional SDS skeleton** (`draft_sds.md`, and `.docx` later if wanted): Sections 1-16 with 2.2, 4, 5, 6, 7 and 10
-   filled and every other section marked "to be completed". Each page carries the DRAFT banner.
+Version 1's recommendation to align the below-1 % rule with the 1–10 % rule is withdrawn.
 
-## 9. Closed loop
+## 8. Sources and lookup status
 
-1. The draft model is passed to the existing checker functions with the same jurisdiction, type and classification.
-2. Findings are attached to the output. Target: **no fails**. A fail on a generated draft is a recommender bug (or a
-   checker false positive) and is listed for review; warnings are shown with their reason.
-3. Regression: every generated draft for the test set is stored as an expected result, so a later rule change that
-   makes a draft fail is caught in CI.
+`data/sources.json` lists every source with its licence class (3.5), version and retrieval date. Each lookup records
+one status:
 
-## 10. Test plan
+| Status | Meaning |
+|---|---|
+| `retrieved` | fetched now, content parsed and validated |
+| `available-locally` | valid local record, with its snapshot date |
+| `not-found` | source answered; no record |
+| `unreachable` | network or bot protection |
+| `restricted` | licence class C or not permitted |
+| `outdated` | older than the source's freshness rule |
+| `not-applicable` | — |
+| `requires-manual-review` | e.g. GESTIS, ECHA |
 
-| Step | Cases | Measure |
-|---|---|---|
-| Unit tests | rule inversions, phrase-library validation, adapter schema | all pass in CI |
-| Closed loop | each test case's classification → draft → checker | 0 fails; warnings reviewed |
-| Supplier comparison | EU/GB supplier + blind + the 5 holdout SDSs (real; US cases excluded) | per subsection: "must include" items the supplier also has; items the supplier is missing (checker findings); supplier statements the draft lacks (reviewed: our gap or supplier extra) |
-| Engine path | same real SDSs, formulation from Section 3 → engine → draft | differences caused by classification differences reported separately from recommender differences |
-| Synthetic | 15 synthetic cases (classification given) | 0 fails; every B-row trigger represented |
-| Holdout | fresh SDSs not used for design | reported before any tuning, same as the checker's holdout rule |
+A file existing on disk is not evidence: `available-locally` requires a parsed record with a matching key and checksum.
+An unavailable source never supports a recommendation; its rules report "not checked". The existing `lookup.py`
+status values are mapped onto this list in Stage 2.
 
-Real-SDS reports and drafts quote supplier documents and stay in `local/`.
+## 9. Phrases
 
-## 11. Stages 2 and 3 (designed now, built later)
+- **Official wording** comes from `data/legal`: H/EUH from Annex III, P from Annex IV (EUR-Lex text), GB from
+  legislation.gov.uk.
+- **Other wording** comes from SDS-Phrases' own library (original wording, licence class R) by phrase id. Each phrase
+  has applicability conditions, jurisdiction and language variants, a version and an approval status.
+- Until that library exists, Stage 1 outputs information requirements, with `wording: null`, rather than free text.
+- eSDScom is not used (class C). Its hashes and structure codes in SDS-Phrases are a licence question for the user
+  (review document).
 
-- **Stage 2** uses the local reference database through `refgate` (same bands, form rules, unclassified-mixture cap)
-  and the element rule: 10.5 families and named reagents with their record and snapshot date; 10.6 and 5.2 products by
-  element (C → CO/CO2, N → NOx, S → SOx, P → phosphorus oxides, halogens → HX), separated into fire products (5.2)
-  and use/storage/heating products (10.6); 7.2 segregation mirroring 10.5. Main ingredients without any record get the
-  existing coverage warning and a "needs data" item.
-- **Stage 3** starts after the Section 8 checks are coded. 8.1 limits come only from bundled lists with list, edition,
-  and date checked, within the conversion and rounding rules already approved; PPE is matched to the hazards using the
-  P280/P284/P283/P282 conditions and HSG53 filter types; glove material and breakthrough time remain "needs data"
-  (manufacturer data, EN ISO 374 is paid).
+## 10. Closed loop and independence
 
-## 12. Decisions (28 Nov 2026)
+- The authoring output is converted to the checker's in-memory SDS model and reviewed. Every failure must correspond to
+  an information requirement the recommender already reported as missing. Any other failure is a recommender or checker
+  bug.
+- **Limitation:** checker and recommender share the rule table, so agreement between them is not independent
+  evidence. Acceptance therefore also needs independent expected results (`docs/stage1_plan.md`, section 6):
+  - expected recommendations derived by hand from Annex I/II/IV for golden cases, reviewed by the user;
+  - Annex I label tables as a second legal source;
+  - real supplier SDSs as comparison documents, not as truth.
 
-Answers from the user are marked **user**; the others are Claude's recommendations, to stand unless the user corrects them.
+## 11. Later stages and additional resources
+
+### 11.1 Stages 2 and 3
+
+- **Stage 2** (ingredient evidence) uses the local reference database through `refgate` and the element rule from
+  version 1:
+  - 10.5 families and named reagents with record and snapshot date;
+  - 10.6 and 5.2 products by element;
+  - 7.2 segregation mirroring 10.5.
+
+  It adds the safeguards of section 7: every ingredient-derived item is a potential concern until mixture evidence
+  supports it. Annex VI Part 3 is bundled here for harmonised-entry checks (licence class R).
+- **Stage 3** (Section 8) starts after the Section 8 checks are coded:
+  - OELs come only from bundled lists with list, edition and date;
+  - PPE is matched to hazards via the P280/P284/P283/P282 conditions and HSG53;
+  - glove material and breakthrough time remain "needs data".
+
+### 11.2 Additional authoring resources (review of the 5 Dec list against "SDS Resources by Section")
+
+Compared with the Resources tab snapshot of 27 Nov 2026 (65 resources). "Duplicate" means the tab already covers it;
+"addition" means it is new. Licence classes are from 3.5, and none of the 3.5 findings for new items are verified yet
+(class U). None of these is integrated in Stage 1.
+
+| Resource | Duplicate or addition | SDS sections | Authoring use | Reliability | Regulatory standing | API / download | Offline | Licence | Integration effort | Suggested stage |
+|---|---|---|---|---|---|---|---|---|---|---|
+| eSDScom phrase catalogue | duplicate ("Cefic ESCom / SDScom XML") | all | high (standard phrases) | curated industry | none (industry standard) | licensed download | yes | **C** (no licence) | low if licensed | not planned |
+| EPA CompTox Dashboard | **addition** | 9, 11, 12 (some 2, 8) | medium: experimental and predicted data, identifiers | mixed; predictions marked | none in EU/GB | APIs (key needed) and bulk downloads | yes (bulk) | U (US Government work; per-dataset terms) | medium | 2+ (9, 11, 12) |
+| PubChem PUG-View | duplicate (PubChem) | 4–10 | access method for annotations | depositor-dependent | none | REST | cache | depositor content excluded (user decision) | low, but mostly excluded | identifiers only |
+| NITE Japan-GHS classifications and rationale | **addition** | 2, 9–12 (supports 4–10) | medium: independent classification rationale per substance | government expert review | Japan only; evidence, not EU/GB law | per-substance downloads | yes | U | medium | 2 (evidence for review) |
+| OECD QSAR Toolbox | **addition** | 9, 11, 12 | low for 4–7/10; read-across support | depends on use; predictions | accepted with justification under REACH | desktop; API not verified | yes | U (free registration) | high | later |
+| NIST Chemistry WebBook | **addition** | 9 (supports 5, 10) | medium: phase data, vapour pressure, thermochemistry | high (evaluated data) | none | web; no bulk API verified | cache | U (see 3.5) | medium | 2 (Section 9 support) |
+| EPA ECOTOX | **addition** | 12 | high for Section 12 | curated literature | none | bulk ASCII download | yes | U | medium | Section 12 stage |
+| EPA EPI Suite, ECOSAR, OPERA | **addition** | 9, 12 | predictions where no data | model-dependent; `calculated-or-predicted` only | screening only | desktop / downloadable | yes | U | medium–high | later |
+| OECD Harmonised Templates | **addition** | 9, 11, 12 | evidence data model, not content | n/a | standard formats for REACH/IUCLID | XSD downloads | yes | U (OECD) | low (schema reference) | design reference now |
+| IUCLID | **addition** | 1–3, 8, 9, 11, 12 | high when the user holds dossiers | own data | REACH dossier format | desktop/server; i6z export | yes | own data / U for software | high | later (own dossiers) |
+| ECHA Use Maps | **addition** | 1.2, 7, 8 | medium: standard use descriptors | sector-curated | non-binding | downloads | yes | U (ECHA terms unverified) | medium | Section 8 stage |
+| SUMI and LCID methodologies | **addition** | 7, 8 (mixtures) | high for mixture exposure information | industry methodology | non-binding guidance | documents | yes | U | medium | Section 8 stage |
+| GB Mandatory Classification List | duplicate (GB MCL) | 2 (drives 4–10) | high | statutory | binding in GB | downloadable list (to verify) | yes | likely R (OGL) — verify | low | Classification GB mode (C4) |
+| EU CLP Annex VI | **addition** (tab lists C&L Inventory, not Annex VI itself) | 2, 3 (drives 4–10) | high | statutory | binding in EU | EUR-Lex | yes | R | low (extend `legal_tables.py`) | 2 |
+| ECHA mixture classification guidance | duplicate ("ECHA Guidance on CLP criteria") | 2 | reference for Classification | authoritative guidance | non-binding | PDF (bot-protected here) | manual | L | manual | reference only |
+| Supplier SDSs and TDSs | **addition** (as a formal evidence type) | all | high as product evidence | variable; not assumed correct | evidence only | user files | yes (`local/`) | L | low | 1 (evidence references only) |
+| Internal laboratory and product test data | **addition** | 9, 10, 2 (physical hazards) | highest for product-specific facts | method-dependent | supports classification | user files | yes (`local/`) | own data | low | 1 (product file) |
+
+## 12. Decisions and challenges
+
+### 12.1 Decisions (5 Dec 2026 supersedes 28 Nov where they differ)
 
 | # | Question | Decision |
 |---|---|---|
 | 1 | Engine repository | **user:** ConorTttttt/Classification |
-| 2 | Adapter route | **user:** propose the Export for SDS button for review; done as ConorTttttt/Classification#47 (not merged). The Node bridge stays a fallback. |
-| 3 | GB and US | **user:** GB uses the EU classification with a warning, a per-ingredient GB MCL check and flags for EU-only hazard classes and harmonised entries (4.6). US is out of scope for the recommender until there is a US classification source; the checker keeps its US rules. |
-| 4 | Physical hazards other than flammable liquids | Recommendation: enter them in the calculator as manual classifications **using the Annex VI codes** (e.g. "Org. Perox. CD", "Press. Gas" with H280), so #46 can pick the right Annex IV rows. They then reach the recommender through the export. The formulation file does not repeat the classification; it carries only `facts` such as the control temperature. |
-| 5 | Label vs Sections 4-7 and 10 | Recommendation: confirm the split in 4.3. The 2.2 label shows the engine's `proposed` set. Sections 4-7 and 10 use every eligible Annex IV statement, including `not selected` and confirmed `condition pending` ones. Candidates beyond the six are listed for review, never added to the label by the recommender. |
-| 6 | labelling-packaging-assistant | Recommendation: leave it out of the recommender and out of stage 1. Its 27-entry policy duplicates Article 28. If it is kept, it should read the same `data/legal` Annex IV table as #46. Whether it replaces the calculator's selection is the user's call. |
-| 7 | Phrase library | **user:** no eSDScom licence; build our own library (section 7). |
-| 8 | ICSC/CAMEO excerpts in the repository | Done: moved to `local/`; history rewrite needed before any public release (3.3). |
-| 9 | EUR-Lex and eCFR tables | **user:** both may be bundled (EUR-Lex with credit and marked changes). The CLP tables are built (`data/legal/`). |
-| 10 | US P-statement wording source | Recommendation: eCFR 29 CFR 1910.1200 App C as the bundled source, now that eCFR may be bundled. It is used by the checker only while US drafts are out of scope. Where eCFR prints App C as images, the osha.gov HTML is a reading aid, and every code is checked against the eCFR page. |
-| 11 | Strong peroxide formers; below-1 % rule | **user:** the list will be populated from the Prudent Practices table the user uploads, with citations. Recommendation for the below-1 % rule: use the same condition as 1-10 % (warning only with EUH019 or a listed strong peroxide former, otherwise info). Today a 0.5 % ingredient can get a stronger finding than a 5 % one. Change it together with the list, and update the frozen expectations. |
-| 12 | Packaging | Recommendation: keep the CLI plus static HTML report (3.4). |
-| 13 | Repository visibility | **user:** private now. The tool and bundles still hold only material whose licence allows it, so the repository could later be published from a cleaned history. |
+| 2 | Adapter route | **user:** Export for SDS (#47), treated as a formal versioned interface (4.2); schema 1.1 gaps to close before merge |
+| 3 | GB and US | **user:** GB uses the EU classification with a warning and EU-only class flags; US is checker-only (Appendix C wording where verified) |
+| 4 | Physical hazards | **user (5 Dec):** manual entries with Annex VI codes **plus evidence type and reference**; never inferred from ingredients; missing tests flagged (4.4) |
+| 5 | Label vs Sections 4–7, 10 | **user (5 Dec):** label = `proposed`; SDS considers all candidates, but eligibility ≠ inclusion; seven factors assessed; basis kept separate (4.3, 6.2) |
+| 6 | Labelling-packaging assistant | **user (5 Dec):** kept separate from the recommender, no duplicated functionality |
+| 7 | Phrase library | **user:** own wording in SDS-Phrases; no eSDScom |
+| 8 | Restricted excerpts | moved off the working branch; still in `main` until PR #2 merges, and in history (review document) |
+| 9 | EUR-Lex and eCFR | **user:** may be bundled with attribution |
+| 10 | US wording | **user (5 Dec):** OSHA Appendix C for US checking where verifiable; US authoring out of scope |
+| 11 | Peroxide formers | **user (5 Dec):** no fixed threshold without justification; factors in 7.1; pending the Prudent Practices table and other evidence |
+| 12 | Packaging | **user (5 Dec):** CLI + HTML; engine independent of the interface |
+| 13 | Visibility | **open:** all three repositories are public on 5 Dec; the user's decision to make SDS_Section_by_Section private has not taken effect |
+
+### 12.2 Challenges to the 5 Dec instructions (for the user's decision)
+
+- **C1 – SDS-Phrases already holds requirement logic.** Its integration branch has a REACH Annex II requirement
+  registry and an SDS assessment engine. Building Stage 1's rule table separately would create the duplication the
+  instructions forbid.
+  - Recommendation: the requirement registry moves to (or is consumed by) SDS_Section_by_Section as the *requirements*
+    layer, linked by `requirement_ids` from each rule.
+  - SDS-Phrases keeps phrases only. Its open PRs #4–#11 (all contained in `integration/offline-eu-gemini`) are not merged
+    until this is decided.
+- **C2 – the nine evidence categories are two axes** (6.2). Encoding them as one list would force a false choice, for
+  example between "mandatory" and "conditional".
+- **C3 – existing fixed thresholds.** The review-mode concentration bands are heuristics, not science. They stay, but
+  are labelled. The same scrutiny the user asked for on peroxide formers applies to them.
+- **C4 – the GB MCL check is classification logic** and belongs in Classification.
+- **C5 – P-statements are not SDS requirements.** Annex II requirements for the classified hazards drive the
+  recommendations; P candidates inform them (4.3).
+- **C6 – circularity.** Shared rules make the closed loop self-confirming. Independent expected results are required for
+  acceptance (10).
+- **C7 – the H-code fallback is weak.** Stage 1 should require class/category from the export (#46/#47). H-code-only
+  input yields "class to confirm" items, not guesses.
+- **C8 – the default branch.** SDS_Section_by_Section's GitHub default branch is the working branch
+  `claude/optimistic-archimedes-8f7gws`, not `main`. Recommend setting it back to `main` (a settings change for the user).
+
